@@ -169,6 +169,44 @@ test('keeps equivalent file, inline, and editor-share sources deterministic', as
 	expectPngsVisuallyEquivalent(file!, share!);
 });
 
+test('exports explicitly selected sketch layers as SVG', async ({}, testInfo) => {
+	const code = `
+		const added = t.layers.add();
+		added.draw(() => t.background(12, 80, 40));
+		t.draw(() => {
+			t.background(12, 40, 80);
+			if (t.frameCount !== 2) return;
+
+			const baseSvg = t.toSVG({ layer: t.layers.base, background: 'layer' });
+			if (!baseSvg.includes('fill="#0c2850"')) throw new Error('Expected the base layer background.');
+
+			const options = Object.freeze({ layer: t.layers.all[0], background: 'layer' });
+			const addedSvg = t.toSVG(options);
+			if (!addedSvg.includes('fill="#0c5028"')) throw new Error('Expected the added layer background.');
+
+			let download;
+			document.addEventListener('click', (event) => {
+				event.preventDefault();
+				download = event.target.download;
+			}, { once: true });
+			t.saveSVG({ layer: added, background: 'layer', filename: 'added-layer' });
+			if (download !== 'added-layer.svg') throw new Error('Expected an SVG download for the added layer.');
+		});
+	`;
+	const [result] = await generateOgImages({
+		jobs: [
+			{
+				id: 'svg-layers',
+				source: { kind: 'code', code },
+				outputPath: testInfo.outputPath('svg-layers.png'),
+				frame: 2,
+				layout: { kind: 'main' },
+			},
+		],
+	});
+	expect(result?.frame).toBe(2);
+});
+
 test('reports the failing stage and preserves the previous output', async ({}, testInfo) => {
 	const outputPath = testInfo.outputPath('preserved.png');
 	const before = Buffer.from('existing output');

@@ -1,4 +1,4 @@
-import { ExportPlugin } from 'textmode.export.js';
+import { ExportPlugin, type SVGExportOptions } from 'textmode.export.js';
 import {
 	FIGFONT_REQUIRED_CODEPOINTS,
 	FigFontParser,
@@ -235,8 +235,9 @@ function createSafeTextmodeRuntime(instance: Textmodifier, onError: (error: unkn
 			onError(error);
 		}
 	};
-	const wrapLayer = (layer: TextmodeLayer): TextmodeLayer =>
-		new Proxy(layer, {
+	const layerTargets = new WeakMap<TextmodeLayer, TextmodeLayer>();
+	const wrapLayer = (layer: TextmodeLayer): TextmodeLayer => {
+		const wrapped = new Proxy(layer, {
 			get(target, property) {
 				const value = Reflect.get(target, property, target) as unknown;
 				if (property === 'draw' || property === 'postDraw') {
@@ -245,6 +246,9 @@ function createSafeTextmodeRuntime(instance: Textmodifier, onError: (error: unkn
 				return typeof value === 'function' ? value.bind(target) : value;
 			},
 		});
+		layerTargets.set(wrapped, layer);
+		return wrapped;
+	};
 	const wrapLayers = (layers: TextmodeLayerManager): TextmodeLayerManager =>
 		new Proxy(layers, {
 			get(target, property) {
@@ -272,6 +276,14 @@ function createSafeTextmodeRuntime(instance: Textmodifier, onError: (error: unkn
 				return (callback: () => void) => target[property](wrapCallback(callback));
 			}
 			if (property === 'layers') return wrapLayers(target.layers);
+			if (property === 'toSVG' || property === 'saveSVG') {
+				const exportSvg = target[property].bind(target);
+				return (options?: SVGExportOptions) => {
+					// Export checks layer ownership against the original object.
+					const layer = options?.layer ? layerTargets.get(options.layer) : undefined;
+					return exportSvg(layer ? { ...options, layer } : options);
+				};
+			}
 			return typeof value === 'function' ? value.bind(target) : value;
 		},
 	});
