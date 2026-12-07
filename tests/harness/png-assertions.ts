@@ -23,6 +23,30 @@ export function expectPngsVisuallyEquivalent(
 	if (ratio > maxDiffPixelRatio) throw new Error(`PNG pixel difference ${ratio} exceeded ${maxDiffPixelRatio}.`);
 }
 
+export function expectPngRegionColor(
+	buffer: Buffer,
+	region: { x: number; y: number; width: number; height: number },
+	expected: readonly [number, number, number],
+	maxChannelDelta = 4
+): void {
+	const { width, height, pixels } = decodePng(buffer);
+	const { x, y, width: regionWidth, height: regionHeight } = region;
+	if (x < 0 || y < 0 || x + regionWidth > width || y + regionHeight > height) {
+		throw new Error(`PNG sample lies outside the ${width}x${height} image.`);
+	}
+	for (let row = y; row < y + regionHeight; row += 1) {
+		for (let column = x; column < x + regionWidth; column += 1) {
+			const offset = (row * width + column) * 4;
+			const actual = pixels.subarray(offset, offset + 3);
+			if (expected.some((value, channel) => Math.abs(actual[channel]! - value) > maxChannelDelta)) {
+				throw new Error(
+					`PNG pixel at (${column}, ${row}) was RGB ${actual.join(', ')}. Expected ${expected.join(', ')}.`
+				);
+			}
+		}
+	}
+}
+
 function decodePng(buffer: Buffer): { width: number; height: number; pixels: Uint8Array } {
 	let offset = 8;
 	let width = 0;

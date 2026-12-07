@@ -5,7 +5,7 @@ import LZString from 'lz-string';
 import { generateOgImages } from '../../src/node/index';
 import { generateOgImagesWithRenderer } from '../../src/node/generator';
 import { PlaywrightPreviewRenderer } from '../../src/node/preview-renderer';
-import { expectPngsVisuallyEquivalent } from '../harness/png-assertions';
+import { expectPngRegionColor, expectPngsVisuallyEquivalent } from '../harness/png-assertions';
 
 const fixtures = path.resolve(import.meta.dirname, '../fixtures');
 const GPU_SNAPSHOT_TOLERANCE = { maxDiffPixelRatio: 0.06, threshold: 0.2 };
@@ -123,18 +123,21 @@ test('supports local assets, share URLs, inline code, and custom branding', asyn
 });
 
 test('keeps equivalent file, inline, and editor-share sources deterministic', async ({}, testInfo) => {
-	const code = await readFile(path.join(fixtures, 'deterministic-sketch.js'), 'utf8');
+	const code = 't.draw(() => t.background(t.frameCount === 1 ? 64 : 192, 96, 160));';
+	const codePath = testInfo.outputPath('equivalent-sketch.js');
+	await writeFile(codePath, code);
 	const encoded = LZString.compressToEncodedURIComponent(
 		JSON.stringify({ v: 1, createdAt: 0, engines: { textmode: code } })
 	);
 	const outputs = ['file', 'code', 'share'].map((name) => testInfo.outputPath(`${name}-equivalent.png`));
-	await generateOgImages({
+	const results = await generateOgImages({
 		jobs: [
 			{
 				id: 'file',
-				source: { kind: 'file', path: path.join(fixtures, 'deterministic-sketch.js') },
+				source: { kind: 'file', path: codePath },
 				outputPath: outputs[0]!,
 				frame: 1,
+				darken: 0,
 				layout: { kind: 'main' },
 			},
 			{
@@ -142,6 +145,7 @@ test('keeps equivalent file, inline, and editor-share sources deterministic', as
 				source: { kind: 'code', code },
 				outputPath: outputs[1]!,
 				frame: 1,
+				darken: 0,
 				layout: { kind: 'main' },
 			},
 			{
@@ -149,11 +153,18 @@ test('keeps equivalent file, inline, and editor-share sources deterministic', as
 				source: { kind: 'editor-share-url', url: `https://editor.textmode.art/#share=${encoded}` },
 				outputPath: outputs[2]!,
 				frame: 1,
+				darken: 0,
 				layout: { kind: 'main' },
 			},
 		],
 	});
+	expect(results.map((result) => result.frame)).toEqual([1, 1, 1]);
 	const [file, inline, share] = await Promise.all(outputs.map((output) => readFile(output)));
+	// Sample below the top labels and above the headline. All three images must contain frame 1.
+	const background = { x: 596, y: 96, width: 8, height: 8 };
+	for (const png of [file!, inline!, share!]) {
+		expectPngRegionColor(png, background, [64, 96, 160]);
+	}
 	expectPngsVisuallyEquivalent(file!, inline!);
 	expectPngsVisuallyEquivalent(file!, share!);
 });
