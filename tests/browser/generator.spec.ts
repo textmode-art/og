@@ -5,7 +5,7 @@ import LZString from 'lz-string';
 import { generateOgImages } from '../../src/node/index';
 import { generateOgImagesWithRenderer } from '../../src/node/generator';
 import { PlaywrightPreviewRenderer } from '../../src/node/preview-renderer';
-import { expectPngsVisuallyEquivalent } from '../harness/png-assertions';
+import { expectPngRegionColor, expectPngsVisuallyEquivalent } from '../harness/png-assertions';
 
 const fixtures = path.resolve(import.meta.dirname, '../fixtures');
 const GPU_SNAPSHOT_TOLERANCE = { maxDiffPixelRatio: 0.06, threshold: 0.2 };
@@ -123,18 +123,21 @@ test('supports local assets, share URLs, inline code, and custom branding', asyn
 });
 
 test('keeps equivalent file, inline, and editor-share sources deterministic', async ({}, testInfo) => {
-	const code = await readFile(path.join(fixtures, 'deterministic-sketch.js'), 'utf8');
+	const code = 't.draw(() => t.background(t.frameCount === 1 ? 64 : 192, 96, 160));';
+	const codePath = testInfo.outputPath('equivalent-sketch.js');
+	await writeFile(codePath, code);
 	const encoded = LZString.compressToEncodedURIComponent(
 		JSON.stringify({ v: 1, createdAt: 0, engines: { textmode: code } })
 	);
 	const outputs = ['file', 'code', 'share'].map((name) => testInfo.outputPath(`${name}-equivalent.png`));
-	await generateOgImages({
+	const results = await generateOgImages({
 		jobs: [
 			{
 				id: 'file',
-				source: { kind: 'file', path: path.join(fixtures, 'deterministic-sketch.js') },
+				source: { kind: 'file', path: codePath },
 				outputPath: outputs[0]!,
 				frame: 1,
+				darken: 0,
 				layout: { kind: 'main' },
 			},
 			{
@@ -142,6 +145,7 @@ test('keeps equivalent file, inline, and editor-share sources deterministic', as
 				source: { kind: 'code', code },
 				outputPath: outputs[1]!,
 				frame: 1,
+				darken: 0,
 				layout: { kind: 'main' },
 			},
 			{
@@ -149,13 +153,58 @@ test('keeps equivalent file, inline, and editor-share sources deterministic', as
 				source: { kind: 'editor-share-url', url: `https://editor.textmode.art/#share=${encoded}` },
 				outputPath: outputs[2]!,
 				frame: 1,
+				darken: 0,
 				layout: { kind: 'main' },
 			},
 		],
 	});
+	expect(results.map((result) => result.frame)).toEqual([1, 1, 1]);
 	const [file, inline, share] = await Promise.all(outputs.map((output) => readFile(output)));
+	// Sample below the top labels and above the headline. All three images must contain frame 1.
+	const background = { x: 596, y: 96, width: 8, height: 8 };
+	for (const png of [file!, inline!, share!]) {
+		expectPngRegionColor(png, background, [64, 96, 160]);
+	}
 	expectPngsVisuallyEquivalent(file!, inline!);
 	expectPngsVisuallyEquivalent(file!, share!);
+});
+
+test('exports explicitly selected sketch layers as SVG', async ({}, testInfo) => {
+	const code = `
+		const added = t.layers.add();
+		added.draw(() => t.background(12, 80, 40));
+		t.draw(() => {
+			t.background(12, 40, 80);
+			if (t.frameCount !== 2) return;
+
+			const baseSvg = t.toSVG({ layer: t.layers.base, background: 'layer' });
+			if (!baseSvg.includes('fill="#0c2850"')) throw new Error('Expected the base layer background.');
+
+			const options = Object.freeze({ layer: t.layers.all[0], background: 'layer' });
+			const addedSvg = t.toSVG(options);
+			if (!addedSvg.includes('fill="#0c5028"')) throw new Error('Expected the added layer background.');
+
+			let download;
+			document.addEventListener('click', (event) => {
+				event.preventDefault();
+				download = event.target.download;
+			}, { once: true });
+			t.saveSVG({ layer: added, background: 'layer', filename: 'added-layer' });
+			if (download !== 'added-layer.svg') throw new Error('Expected an SVG download for the added layer.');
+		});
+	`;
+	const [result] = await generateOgImages({
+		jobs: [
+			{
+				id: 'svg-layers',
+				source: { kind: 'code', code },
+				outputPath: testInfo.outputPath('svg-layers.png'),
+				frame: 2,
+				layout: { kind: 'main' },
+			},
+		],
+	});
+	expect(result?.frame).toBe(2);
 });
 
 test('reports the failing stage and preserves the previous output', async ({}, testInfo) => {

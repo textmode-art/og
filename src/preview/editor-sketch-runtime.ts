@@ -1,4 +1,4 @@
-import { ExportPlugin } from 'textmode.export.js';
+import { ExportPlugin, type SVGExportOptions } from 'textmode.export.js';
 import {
 	FIGFONT_REQUIRED_CODEPOINTS,
 	FigFontParser,
@@ -84,6 +84,8 @@ export async function renderSketchAtFrame(
 			height: OG_HEIGHT,
 			fontSize: 16,
 			frameRate: 60,
+			// The first user frame can render under the loading fade. Capture it without that overlay.
+			loadingScreen: { transition: 'none' },
 			plugins: [
 				ExportPlugin,
 				SynthPlugin,
@@ -177,6 +179,7 @@ export async function renderSketchAtFrame(
 			throw new Error(`Preview rendered frame ${instance.frameCount}; expected ${requestedFrame}.`);
 		}
 		instance.noLoop();
+		await finishCanvas(instance.canvas);
 
 		return {
 			frame: instance.frameCount,
@@ -232,8 +235,9 @@ function createSafeTextmodeRuntime(instance: Textmodifier, onError: (error: unkn
 			onError(error);
 		}
 	};
-	const wrapLayer = (layer: TextmodeLayer): TextmodeLayer =>
-		new Proxy(layer, {
+	const layerTargets = new WeakMap<TextmodeLayer, TextmodeLayer>();
+	const wrapLayer = (layer: TextmodeLayer): TextmodeLayer => {
+		const wrapped = new Proxy(layer, {
 			get(target, property) {
 				const value = Reflect.get(target, property, target) as unknown;
 				if (property === 'draw' || property === 'postDraw') {
@@ -242,6 +246,9 @@ function createSafeTextmodeRuntime(instance: Textmodifier, onError: (error: unkn
 				return typeof value === 'function' ? value.bind(target) : value;
 			},
 		});
+		layerTargets.set(wrapped, layer);
+		return wrapped;
+	};
 	const wrapLayers = (layers: TextmodeLayerManager): TextmodeLayerManager =>
 		new Proxy(layers, {
 			get(target, property) {
@@ -269,6 +276,14 @@ function createSafeTextmodeRuntime(instance: Textmodifier, onError: (error: unkn
 				return (callback: () => void) => target[property](wrapCallback(callback));
 			}
 			if (property === 'layers') return wrapLayers(target.layers);
+			if (property === 'toSVG' || property === 'saveSVG') {
+				const exportSvg = target[property].bind(target);
+				return (options?: SVGExportOptions) => {
+					// Export checks layer ownership against the original object.
+					const layer = options?.layer ? layerTargets.get(options.layer) : undefined;
+					return exportSvg(layer ? { ...options, layer } : options);
+				};
+			}
 			return typeof value === 'function' ? value.bind(target) : value;
 		},
 	});
@@ -285,6 +300,13 @@ function getFrameSeconds(instance: Textmodifier): number {
 	const targetFrameRate = instance.targetFrameRate();
 	const framesPerSecond = typeof targetFrameRate === 'number' && targetFrameRate > 0 ? targetFrameRate : 60;
 	return Math.max(0, instance.frameCount - 1) / framesPerSecond;
+}
+
+async function finishCanvas(canvas: HTMLCanvasElement): Promise<void> {
+	const gl = canvas.getContext('webgl2');
+	if (!gl) return;
+	gl.finish();
+	await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 }
 
 async function waitFor(predicate: () => boolean, timeoutMs: number): Promise<void> {
