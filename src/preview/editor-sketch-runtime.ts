@@ -84,6 +84,8 @@ export async function renderSketchAtFrame(
 			height: OG_HEIGHT,
 			fontSize: 16,
 			frameRate: 60,
+			// The first user frame can render under the loading fade. Capture it without that overlay.
+			loadingScreen: { transition: 'none' },
 			plugins: [
 				ExportPlugin,
 				SynthPlugin,
